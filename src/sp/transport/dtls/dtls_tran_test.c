@@ -366,6 +366,50 @@ test_dtls_negotiated_expiry(void)
 	nng_tls_config_free(scfg);
 }
 
+// Regression: a receive-only dialer (SUB) must keep sending keep-alives,
+// otherwise the PUB listener expires its pipe after 5 x refresh. This checks
+// the listener's pipe events rather than delivery, as DTLS may lose messages.
+static void
+test_dtls_keepalive_while_receiving(void)
+{
+	dtls_deadline_events events;
+	nng_socket           pub, sub;
+	nng_listener         l;
+	nng_dialer           d;
+	const nng_url       *url;
+	nng_tls_config      *scfg = tls_server_config();
+	nng_tls_config      *ccfg = tls_client_config();
+
+	NUTS_PASS(nng_pub0_open(&pub));
+	NUTS_PASS(nng_sub0_open(&sub));
+	NUTS_PASS(nng_sub0_socket_subscribe(sub, "", 0));
+	dtls_deadline_init(&events, pub);
+	NUTS_PASS(nng_listener_create(&l, pub, "dtls4://127.0.0.1:0"));
+	NUTS_PASS(nng_listener_set_tls(l, scfg));
+	NUTS_PASS(nng_listener_start(l, 0));
+	NUTS_PASS(nng_listener_get_url(l, &url));
+	NUTS_PASS(nng_dialer_create_url(&d, sub, url));
+	NUTS_PASS(nng_dialer_set_tls(d, ccfg));
+	// negotiates a 1 s refresh: a silent dialer is expired after 5 s
+	NUTS_PASS(nng_dialer_set_ms(d, NNG_OPT_UDP_CONN_RETRY, 1000));
+	NUTS_PASS(nng_dialer_start(d, NNG_FLAG_NONBLOCK));
+	if (dtls_deadline_wait(&events, 1, 0, false, DTLS_STRESS_TIMEOUT)) {
+		for (int i = 0; i < 70; i++) { // 7 s of traffic at 10 msg/s
+			NUTS_PASS(nng_send(pub, "x", 1, 0));
+			nng_msleep(100);
+		}
+		nng_mtx_lock(events.mtx);
+		NUTS_TRUE(events.added == 1);
+		NUTS_TRUE(events.removed == 0);
+		nng_mtx_unlock(events.mtx);
+	}
+	NUTS_CLOSE(sub);
+	NUTS_CLOSE(pub);
+	dtls_deadline_fini(&events);
+	nng_tls_config_free(ccfg);
+	nng_tls_config_free(scfg);
+}
+
 static void
 test_dtls_expiry_before_retry(void)
 {
@@ -2330,6 +2374,8 @@ NUTS_TESTS = {
 	{ "dtls 1.3 wire loss replay", test_dtls13_wire_loss_replay },
 	{ "dtls negotiated expiry", test_dtls_negotiated_expiry },
 	{ "dtls expiry before retry", test_dtls_expiry_before_retry },
+	{ "dtls keepalive while receiving",
+	    test_dtls_keepalive_while_receiving },
 	{ "dtls manual retry", test_dtls_manual_retry },
 	{ "dtls automatic retry", test_dtls_automatic_retry },
 	{ "dtls retry before reap", test_dtls_retry_before_reap },

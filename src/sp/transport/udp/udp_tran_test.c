@@ -678,6 +678,82 @@ test_udp_stats(void)
 	NUTS_CLOSE(s1);
 }
 
+typedef struct {
+	nng_mtx *mtx;
+	nng_cv  *cv;
+	int      added;
+	int      removed;
+} pipe_counts;
+
+static void
+count_pipe_events(nng_pipe p, nng_pipe_ev ev, void *arg)
+{
+	pipe_counts *c = arg;
+	(void) p;
+	nng_mtx_lock(c->mtx);
+	if (ev == NNG_PIPE_EV_ADD_POST) {
+		c->added++;
+	} else {
+		c->removed++;
+	}
+	nng_cv_wake(c->cv);
+	nng_mtx_unlock(c->mtx);
+}
+
+// Regression: a receive-only dialer (SUB) must keep sending keep-alives,
+// otherwise the PUB listener expires its pipe after 5 x refresh. This checks
+// the listener's pipe events rather than delivery, as UDP may lose messages.
+void
+test_udp_keepalive_while_receiving(void)
+{
+	nng_socket  pub, sub;
+	nng_dialer  d;
+	char       *addr;
+	pipe_counts c = { 0 };
+
+	NUTS_ADDR(addr, "udp");
+	NUTS_PASS(nng_mtx_alloc(&c.mtx));
+	NUTS_PASS(nng_cv_alloc(&c.cv, c.mtx));
+	NUTS_PASS(nng_pub0_open(&pub));
+	NUTS_PASS(
+	    nng_pipe_notify(pub, NNG_PIPE_EV_ADD_POST, count_pipe_events, &c));
+	NUTS_PASS(
+	    nng_pipe_notify(pub, NNG_PIPE_EV_REM_POST, count_pipe_events, &c));
+	NUTS_PASS(nng_listen(pub, addr, NULL, 0));
+	NUTS_PASS(nng_sub0_open(&sub));
+	NUTS_PASS(nng_sub0_socket_subscribe(sub, "", 0));
+	NUTS_PASS(nng_dialer_create(&d, sub, addr));
+	// negotiates a 1 s refresh: a silent dialer is expired after 5 s
+	NUTS_PASS(nng_dialer_set_ms(d, NNG_OPT_UDP_CONN_RETRY, 1000));
+	NUTS_PASS(nng_dialer_start(d, 0));
+
+	// wait for the listener to see the pipe before measuring
+	nng_time until = nng_clock() + 5000;
+	nng_mtx_lock(c.mtx);
+	while (c.added == 0) {
+		if (nng_cv_until(c.cv, until) != NNG_OK) {
+			break;
+		}
+	}
+	NUTS_TRUE(c.added == 1);
+	nng_mtx_unlock(c.mtx);
+
+	for (int i = 0; i < 70; i++) { // 7 s of traffic at 10 msg/s
+		NUTS_PASS(nng_send(pub, "x", 1, 0));
+		nng_msleep(100);
+	}
+
+	nng_mtx_lock(c.mtx);
+	NUTS_TRUE(c.added == 1);
+	NUTS_TRUE(c.removed == 0);
+	nng_mtx_unlock(c.mtx);
+
+	NUTS_CLOSE(sub);
+	NUTS_CLOSE(pub);
+	nng_cv_free(c.cv);
+	nng_mtx_free(c.mtx);
+}
+
 NUTS_TESTS = {
 
 	{ "udp wild card connect fail", test_udp_wild_card_connect_fail },
@@ -696,5 +772,7 @@ NUTS_TESTS = {
 	{ "udp connection tunables", test_udp_conn_tunables },
 	{ "udp reconnect dialer", test_udp_reconnect_dialer },
 	{ "udp stats", test_udp_stats },
+	{ "udp keepalive while receiving",
+	    test_udp_keepalive_while_receiving },
 	{ NULL, NULL },
 };

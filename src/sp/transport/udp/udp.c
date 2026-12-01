@@ -637,10 +637,9 @@ udp_recv_data(udp_ep *ep, udp_sp_msg *dreq, size_t len, const nng_sockaddr *sa)
 		return;
 	}
 
+	// Received data proves the peer is alive to us, but not that we are
+	// alive to the peer, so it must not postpone the dialer's next CREQ.
 	p->expire = now + UDP_PIPE_TIMEOUT(p);
-	if (p->dialer) {
-		p->next_creq = now + UDP_PIPE_REFRESH(p);
-	}
 
 	// We verified this above. By setting it here we ensure that we
 	// do not wind up copying or accessing past the header, which is

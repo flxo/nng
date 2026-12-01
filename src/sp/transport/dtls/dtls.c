@@ -278,14 +278,12 @@ dtls_pipe_schedule(dtls_pipe *p)
 	}
 }
 
+// Received data proves the peer is alive to us, but not that we are alive
+// to the peer, so this must not postpone the dialer's next refresh.
 static void
 dtls_pipe_refresh(dtls_pipe *p)
 {
-	nni_time now = nni_clock();
-	p->expire    = now + DTLS_PIPE_TIMEOUT(p);
-	if (p->dialer) {
-		p->next_refresh = now + DTLS_PIPE_REFRESH(p);
-	}
+	p->expire = nni_clock() + DTLS_PIPE_TIMEOUT(p);
 	dtls_pipe_schedule(p);
 }
 
@@ -794,6 +792,9 @@ dtls_pipe_recv_tls_cb(void *arg)
 		goto bad;
 	}
 	// Apply the negotiated interval before replacing the initial deadline.
+	if (p->dialer) {
+		p->next_refresh = nni_clock() + DTLS_PIPE_REFRESH(p);
+	}
 	dtls_pipe_refresh(p);
 	if (!p->matched) {
 		p->matched   = true;
